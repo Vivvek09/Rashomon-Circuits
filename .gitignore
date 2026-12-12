@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+runs/
+rc_out/
+rc_smoke/
+*.zip
+multilingual_fragility/
+.env
+.ENV
+*.env
+rashomon_extension/
+.DS_Store
+rashomon_s4v2/
+rashomon_faith_*/

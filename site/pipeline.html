@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rashomon circuits: the pipeline</title>
+<meta name="claude:search" content="A left-to-right pipeline view of how Gemma-2-2B's attribution graph is built and how it changes under quantization: prompt tokens, the model and its quantized weights, transcoder features per layer, the attribution graph as labelled feature groups, the comparison with BF16, stability over noise copies, and the answer. Coloured ribbons trace each token through the pipeline, and one button quantizes the model.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#131217;--card:#1b1a21;--card2:#23222b;--ink:#ecebf2;--ink2:#a6a4b2;--ink3:#6f6d7c;--line:#ffffff17;
+--pri:#8b7cf6;--mag:#ff5aa8;--pos:#d39a76;--neg:#7fa9c4;--ok:#3fb27f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif}
+.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+a{color:var(--pri)}
+button,select{font:inherit;font-size:14px;color:var(--ink);background:var(--card2);border:1px solid var(--line);border-radius:8px;min-height:36px;padding:0 12px;cursor:pointer;transition:background-color .15s,border-color .15s,color .15s}
+button:hover{background:#2c2b36}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button.pri{background:var(--pri);border-color:var(--pri);color:#fff;font-weight:500}
+button.pri:hover{background:#9d90f8}
+:focus-visible{outline:2px solid var(--pri);outline-offset:2px}
+/* top bar */
+.top{position:sticky;top:0;z-index:4;display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:12px 20px;background:var(--bg);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px}
+.brand b{font-weight:600;font-size:17px;display:block;line-height:1.2}
+.brand span{font-size:12px;color:var(--ink3)}
+.logo{width:30px;height:30px;border-radius:8px;display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:5px;background:#2a2833}
+.logo i{border-radius:2px;background:var(--pos)}.logo i:nth-child(2){background:var(--mag)}.logo i:nth-child(3){background:var(--neg)}.logo i:nth-child(4){background:var(--pri)}
+.pick{display:flex;align-items:center;gap:8px;padding:4px 4px 4px 8px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
+.chip{font-size:13px;min-height:30px;padding:0 10px;border-radius:8px}
+.chip[aria-pressed=true]{background:var(--card2);color:var(--ink);border-color:var(--pri)}
+.ans{font:500 12px "IBM Plex Mono",monospace;background:var(--ok);color:#06140d;border-radius:4px;padding:1px 6px;margin-left:6px}
+select{max-width:280px}
+.grp{display:flex;align-items:center;gap:4px}
+.lbl{font-size:13px;color:var(--ink3);margin-right:4px}
+/* stage */
+.scroller{overflow-x:auto;border-bottom:1px solid var(--line)}
+.stage{position:relative;width:1660px;padding:20px 20px 28px}
+#rib{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+#rib path{fill:none;transition:stroke-width .8s cubic-bezier(.2,.7,.2,1),opacity .3s,stroke .4s;pointer-events:stroke;cursor:pointer}
+#rib path.neg{stroke-dasharray:6 5}
+.dim #rib path:not(.on){opacity:.08}
+.dim .tok:not(.on),.dim .box:not(.on){opacity:.3}
+.dim .lrow:not(.on) .lb{opacity:.35}
+.col{position:absolute;top:20px}
+.col h2{font-size:15px;font-weight:600;margin:0;cursor:pointer;display:inline-block}
+.col h2:hover{color:var(--pri)}
+.shape{font:11.5px "IBM Plex Mono",monospace;color:var(--ink3);border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;position:relative;z-index:1}
+.meta{font-size:12px;color:var(--ink2)}
+.tiny{font-size:11px;color:var(--ink3)}
+/* prompt column */
+.prompt{font-size:13px;margin-bottom:10px;border-color:#8b7cf666}
+.prompt .tiny{letter-spacing:.06em}
+.toks{display:flex;flex-direction:column;gap:4px;position:relative;z-index:1}
+.tok{font:12.5px "IBM Plex Mono",monospace;background:var(--card2);border:1px solid var(--line);border-left:3px solid var(--tc,var(--ink3));border-radius:6px;padding:2px 8px;height:24px;white-space:pre;overflow:hidden;text-overflow:ellipsis;cursor:pointer;transition:opacity .3s}
+.tok.none{color:var(--ink3);border-left-color:var(--line)}
+/* model column */
+.wgrid{display:grid;grid-template-columns:repeat(12,1fr);gap:2px;margin:8px 0}
+.wgrid i{aspect-ratio:1;border-radius:2px;transition:background-color .7s,box-shadow .4s}
+.wgrid i.d{box-shadow:0 0 0 1.5px var(--mag)}
+.stat{display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:12px;margin-top:6px}
+.stat b{font-weight:500;font-variant-numeric:tabular-nums;text-align:right}
+.flow{display:flex;align-items:center;gap:6px;font:500 13px "IBM Plex Mono",monospace;margin-bottom:4px}
+.flow span{padding:2px 8px;border-radius:6px;background:var(--card2);transition:background-color .4s,color .4s}
+.flow span.on{background:var(--pri);color:#fff}
+/* layer column */
+.lrow{display:grid;grid-template-columns:26px 1fr 12px;gap:6px;align-items:center;height:12px;cursor:pointer}
+.lrow .n{font:10px "IBM Plex Mono",monospace;color:var(--ink3);text-align:right}
+.lb{position:relative;height:8px;background:#ffffff0a;border-radius:3px;transition:opacity .3s}
+.lb i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--ink3);transition:width .7s}
+.lb u{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--mag);transition:left .7s}
+.lrow .sq{width:10px;height:10px;border-radius:2px;transition:background-color .6s}
+.lrow.sel .n{color:var(--ink)}
+.lrow.on .lb i{background:var(--tc,var(--pri))}
+.lpanel{margin-top:10px;font-size:12px}
+.lpanel ol{margin:4px 0 0;padding-left:18px}
+.lpanel li{margin-bottom:2px}.lpanel li.new{color:var(--mag)}
+.step{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.step button{min-height:26px;padding:0 8px;font-size:13px}
+/* graph column */
+.band{display:grid;grid-template-columns:40px 1fr;gap:8px;align-items:start;margin-bottom:10px}
+.band>.tiny{padding-top:10px;font-family:"IBM Plex Mono",monospace}
+.bx{display:flex;flex-wrap:wrap;gap:6px}
+.box{flex:1 1 140px;max-width:100%;background:var(--card2);border:1px solid var(--line);border-left:3px solid var(--tc,var(--ink3));border-radius:8px;padding:6px 8px 8px;cursor:pointer;position:relative;z-index:1;transition:opacity .3s,border-color .4s,transform .2s}
+.box:hover{transform:translateY(-1px)}
+.box.ch{border-color:var(--mag);border-left-color:var(--mag)}
+.box.sel{outline:2px solid var(--ink)}
+.box b{display:block;font-size:12.5px;font-weight:500;line-height:1.3}
+.box .meta{font-size:11px;margin-top:2px}
+.kb{height:3px;border-radius:2px;background:#ffffff14;margin-top:6px;overflow:hidden}
+.kb i{display:block;height:100%;background:var(--ink3);border-radius:2px;transition:width .7s,background-color .4s}
+.box.ch .kb i{background:var(--mag)}
+/* compare, stability, answer */
+.bars .r{display:grid;grid-template-columns:62px 1fr 38px;gap:6px;align-items:center;font-size:12px;margin:5px 0}
+.bars .t{position:relative;height:10px;background:#ffffff0a;border-radius:4px}
+.bars .t i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--ink3);transition:width .7s,background-color .4s}
+.bars .r.on .t i{background:var(--pri)}
+.bars .r.on{color:var(--ink)}
+.bars .ref{position:absolute;top:-3px;bottom:-3px;width:1px;background:var(--ink2)}
+.bars b{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
+.big{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:10px;text-align:center}
+.big b{display:block;font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.2}
+.big span{font-size:11px;color:var(--ink3)}
+.big .m b{color:var(--mag)}
+.hist{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;align-items:end;height:110px;margin-top:6px}
+.hist div{position:relative;height:100%;display:flex;align-items:flex-end;justify-content:center}
+.hist i{width:100%;border-radius:3px 3px 0 0;background:#ffffff1c;transition:height .7s}
+.hist u{position:absolute;left:10%;right:10%;height:3px;border-radius:2px;background:var(--mag);transition:bottom .7s,opacity .4s}
+.hx{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;text-align:center;font:10px "IBM Plex Mono",monospace;color:var(--ink3);margin-top:3px}
+.answer{font:500 22px "IBM Plex Mono",monospace;background:var(--ok);color:#06140d;border-radius:8px;padding:6px 12px;display:inline-block;margin:4px 0 10px;position:relative;z-index:1}
+.hint{text-align:center;font-size:13px;color:var(--ink3);padding:10px 16px}
+/* drawer */
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(400px,100vw);overflow-y:auto;overscroll-behavior:contain;z-index:6;background:var(--card);border-left:1px solid var(--line);padding:16px;transform:translateX(105%);visibility:hidden;transition:transform .35s cubic-bezier(.2,.7,.2,1),visibility .35s}
+.drawer.open{transform:none;visibility:visible}
+.drawer .x{position:sticky;top:0;float:right}
+.drawer h3{margin:0;font-size:16px}
+.feat{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.feat h4{margin:0;font-size:14px;font-weight:500;line-height:1.35}
+.abar{display:grid;grid-template-columns:52px minmax(0,1fr) 40px;gap:8px;align-items:center;font-size:12px;margin-top:4px;color:var(--ink2)}
+.abar div{height:8px;background:#ffffff0d;border-radius:4px;overflow:hidden}
+.abar i{display:block;height:100%;background:var(--ink3);border-radius:4px;transition:width .5s}
+.abar.q i{background:var(--mag)}
+.abar b{font-weight:500;color:var(--ink);text-align:right;font-variant-numeric:tabular-nums}
+.ex{font:12px/1.9 "IBM Plex Mono",monospace;margin-top:8px;padding:6px 8px;background:var(--card2);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ex span{border-radius:3px}
+/* article */
+article{max-width:760px;margin:0 auto;padding:40px 20px 24px}
+article h1{font-size:30px;font-weight:600;line-height:1.15;margin:0 0 16px}
+article h2{font-size:21px;font-weight:600;margin:36px 0 10px;scroll-margin-top:80px}
+article p{color:#d6d4de;margin:0 0 12px}
+article .tiny{font-size:13px}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:20px;margin:24px 0 8px}
+.nums b{display:block;font-size:30px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums}
+.nums span{color:var(--ink2);font-size:13px}
+footer{border-top:1px solid var(--line);padding:20px;color:var(--ink3);font-size:13px;text-align:center}
+#load{padding:40px;color:var(--ink2)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="brand"><div class="logo"><i></i><i></i><i></i><i></i></div><div><b>Rashomon Circuits</b><span class="mono">Gemma-2-2B · circuit-tracer</span></div></div>
+  <div class="pick"><span id="chips" class="grp"></span><select id="sel" aria-label="All 60 prompts"></select><button id="rnd" class="chip">Random</button></div>
+  <div class="grp" id="models" role="group" aria-label="Model to compare"><span class="lbl">Compare</span></div>
+  <button id="go" class="pri">Quantize →</button>
+  <button id="play" aria-label="Flip back and forth">▶▶</button>
+  <a href="index.html" class="meta" style="margin-left:auto">Circuit diagram view</a>
+</div>
+
+<div class="scroller"><div class="stage" id="stage"><div id="load">Loading graphs…</div></div></div>
+<div class="hint">Hover a token, box or ribbon to trace it through the pipeline · click a box for its features · click any column title for the details</div>
+<aside class="drawer" id="panel" aria-label="Features in the selected box"></aside>
+
+<article>
+<h1>How a circuit changes when the model is quantized</h1>
+<p>An attribution graph explains why a language model wrote a token: it lists the internal features that mattered and how strongly each pushed on the next. This page follows one such explanation through the whole pipeline, for Gemma-2-2B, and shows what happens to it when the model's weights are rounded to 8 or 4 bits. On every prompt here the quantized model gives the same answer. The question is whether it gives the same explanation.</p>
+<div class="nums">
+<div><b>75–81%</b><span>of BF16's graph edges kept by a 4-bit model, with the answer unchanged</span></div>
+<div><b>≈ noise</b><span>random weight noise of INT4's size moves the graph as much (edge distance 0.41–0.42 vs 0.31–0.39)</span></div>
+<div><b>96–98%</b><span>of edges kept by all 7 noise copies survive 4-bit quantization</span></div>
+</div>
+
+<h2 id="a1">1. Prompt</h2>
+<p>There are 60 prompts in three tasks: two-hop facts (“the official language of the country where Krakow is located is” → Polish), two-digit addition and antonyms. They were chosen so that all ten model versions, BF16, four quantizers and five noise copies, give the same top token. Every ribbon on the page starts at a token of the prompt and is coloured by it.</p>
+
+<h2 id="a2">2. Model and quantization</h2>
+<p>The reference is Gemma-2-2B in BF16. The quantized versions round every weight matrix: INT8 and INT4 by round-to-nearest, NF4 to a 4-bit normal grid, GPTQ to 4 bits with error compensation. Their weights are put back into the same BF16 model, so only the weights differ. The grid in this column is an illustration of a 12×12 block: press <b>Quantize</b> and watch values snap to the 4-bit grid; magenta outlines the cells that moved most. The noise copy instead adds Gaussian noise with the same error norm as INT4. All quantizers lose less than 0.01 nats/token of loss on our held-out text.</p>
+
+<h2 id="a3">3. Transcoder features, layer by layer</h2>
+<p>A transcoder reads each MLP layer's input and rewrites its output as a sparse sum of features, 16,384 per layer, each with a human-readable description from Neuronpedia. The same Gemma Scope transcoders are used for every model version. Each row of this column is one of the 26 layers: the bar is how many features are active (square-root scale), the magenta tick is the compared model's count, and the square shows how many of BF16's 10 strongest features in that layer are still in the compared model's 10 strongest (grey = all 10). Activations barely move under quantization; most layers keep 8 to 10 of their top 10.</p>
+
+<h2 id="a4">4. Attribution graph</h2>
+<p><code>circuit-tracer</code> builds the graph: nodes are features at a token and layer, and edges are their linear effects on each other and on the answer, computed with attention and normalisation frozen. It is pruned to the nodes carrying 80% of the influence and the edges carrying 98%, which leaves about 1,100 features and 240,000 edges. To make that readable, the most influential features are grouped by token and layer band and named after their strongest feature. Ribbons carry each token into its groups; ribbon width is how many of the group's features the shown model keeps. Click a box to see the features inside it, with highlighted example text and activation bars.</p>
+
+<h2 id="a5">5. Compare with BF16</h2>
+<p>The distance between two graphs is the edge Jaccard distance <span class="mono">d_E</span>: the share of edges in either graph that are not in both. The bars show it for this prompt and every model; the line marks the 95th percentile for random noise of INT4's size (0.47). Across the 60 prompts no 4-bit graph crosses that line, and graphs of two different prompts are about 0.78 apart. So a quantized graph is much closer to BF16 than a different circuit is, but no closer than a noisy copy of the model.</p>
+
+<h2 id="a6">6. Stability over noise copies</h2>
+<p>If quantization moves the graph like noise does, the parts of the graph that survive several noise draws should be the parts that survive quantization. The stability score of a BF16 feature or edge is how many of 7 noisy copies keep it. Grey bars show how BF16's features are spread over the score; the magenta tick shows what share of each group the compared model keeps. Across all prompts, edges kept by all 7 copies survive 4-bit quantization 96–98% of the time and edges kept by none 34–40%, and the score adds 0.09–0.12 AUROC beyond edge strength.</p>
+
+<h2 id="a7">7. Answer</h2>
+<p>The graph explains BF16's top token. Ribbons into the answer are the graph's direct edges from each group to the answer logit: brown pushes it up, blue dashed pushes it down, magenta changed by more than 25% in the shown model. The probabilities show that the answer itself barely moves.</p>
+
+<h2>What stability does and does not tell you</h2>
+<p>In a pre-registered test of 24,000 single-feature ablations, stable edges predicted the measured change in their target feature better than unstable edges in BF16, FP32 and every 4-bit model. But single features' effects on the answer were poorly predicted in every tier (ρ ≈ 0.05). Stability marks the persistent, locally faithful part of a graph. It is not a certificate that a feature's causal role at the answer carries over.</p>
+
+<h2>About this page</h2>
+<p class="tiny">Graphs were traced with circuit-tracer 0.5.5 and Gemma Scope 16k transcoders on Kaggle T4 GPUs; feature descriptions and examples are from <a href="https://www.neuronpedia.org/gemma-2-2b">Neuronpedia</a>. The weight grid in column 2 is illustrative, not real weights. Feature groups are made automatically, so some names are rough. Layout inspired by <a href="https://vlm-viz.vercel.app">VLM Explainer</a> and Transformer Explainer. The classic <a href="index.html">circuit diagram view</a> shows the same graphs as one large diagram.</p>
+</article>
+<footer>Rashomon Circuits · Gemma-2-2B · 60 prompts · pruning node 0.8, edge 0.98</footer>
+
+<script>
+{
+const M=['base','int8_rtn','nf4','gptq4','int4_rtn','gauss_s0'];
+const NAME={base:'BF16',int8_rtn:'INT8',nf4:'NF4',gptq4:'GPTQ-4',int4_rtn:'INT4',gauss_s0:'Noise'};
+// table 1 of the paper: weight error, Δloss, top-1 agreement, KL
+const STAT={base:['0','0','1.00','0'],int8_rtn:['0.010','+0.001','0.98','0.002'],nf4:['0.093','+0.007','0.86','0.041'],gptq4:['0.160','+0.000','0.91','0.046'],int4_rtn:['0.122','+0.008','0.79','0.065'],gauss_s0:['0.122','+.009–.033','.68–.86','.08–.13']};
+const BAND=['L0–5','L6–12','L13–19','L20–25'];
+const HUES=['#d39a76','#7fa9c4','#b48ee0','#7cc49a','#e0c36b','#e08b8b','#6fc2c9','#c9a0b8'];
+const EX=['twohop-0065','add-0055','antonym-0014'];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const stage=$('stage');
+let D=[],F={},cur=0,cmp='int4_rtn',q=false,timer=null,sel=null,lay=null,hov=null;
+
+const lab=(l,f)=>F[l+'/'+f]?.label||'';
+const short=s=>{s=String(s);s=s.replace(/^(the |a |an )/i,'').replace(/^(variety of |range of |mentions? of |references? to |instances of |occurrences of |words? related to |terms? related to |text relat(ed|ing) to |phrases? related to |various )+/i,'').replace(/^(the |a |an )/i,'').split(/[,;.(]| and /)[0].trim();return s.length>34?s.slice(0,33)+'…':s};
+const boxName=b=>{for(const m of b.m){const s=lab(m[0],m[1]);if(s)return short(s)}return `L${b.m[0][0]} #${b.m[0][1]}`};
+const tokTxt=t=>t==='<bos>'?'<bos>':JSON.stringify(t).slice(1,-1);
+
+// columns: x and width inside the stage
+const COL={tok:[20,150],mod:[210,190],lay:[440,190],gra:[680,380],cmp:[1110,170],stb:[1320,170],ans:[1530,110]};
+const head=(k,t,shape,a)=>`<h2 data-a="${a}">${t}</h2><div class="shape" id="sh-${k}">${shape}</div>`;
+
+// ---------- illustrative weight block ----------
+const rng=s=>()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296};
+const gauss=r=>Math.sqrt(-2*Math.log(r()+1e-9))*Math.cos(2*Math.PI*r());
+const W0=(()=>{const r=rng(7);return Array.from({length:144},()=>gauss(r)*.6)})();
+const NF4=[-1,-.696,-.525,-.395,-.284,-.185,-.091,0,.08,.161,.246,.338,.441,.563,.723,1];
+function quantW(v){
+  const amax=Math.max(...W0.map(Math.abs)),r=rng(11);
+  if(v==='base')return W0;
+  if(v==='int8_rtn')return W0.map(w=>Math.round(w/amax*127)/127*amax);
+  if(v==='int4_rtn'||v==='gptq4')return W0.map(w=>Math.round(w/amax*7)/7*amax+(v==='gptq4'?gauss(r)*.04:0));
+  if(v==='nf4')return W0.map(w=>{const x=w/amax;return NF4.reduce((a,b)=>Math.abs(b-x)<Math.abs(a-x)?b:a)*amax});
+  const e=W0.map(w=>w-Math.round(w/amax*7)/7*amax),rms=Math.sqrt(e.reduce((a,b)=>a+b*b,0)/e.length);
+  return W0.map(w=>w+gauss(r)*rms);
+}
+const wcol=w=>{const t=Math.max(-1,Math.min(1,w/.9));return t>=0?`color-mix(in oklab,#d39a76 ${(t*100).toFixed(0)}%,#26252e)`:`color-mix(in oklab,#7fa9c4 ${(-t*100).toFixed(0)}%,#26252e)`};
+
+// ---------- build the stage for one prompt ----------
+function build(){
+  const p=D[cur],B=p.boxes;
+  const toks=p.tokens.map((t,i)=>({t,i,has:B.some(b=>b.p===i)}));
+  const hue={};let h=0;for(const t of toks)if(t.has)hue[t.i]=HUES[h++%HUES.length];
+  const bands=[3,2,1,0].map(b=>({b,ix:B.map((x,i)=>[x,i]).filter(([x])=>x.b===b).sort((a,c)=>a[0].p-c[0].p)}));
+  let s=`<svg id="rib"></svg>`;
+  s+=`<div class="col" style="left:${COL.tok[0]}px;width:${COL.tok[1]}px">${head('tok','Input','prompt · '+p.tokens.length+' tokens','a1')}
+    <div class="card prompt"><div class="tiny">PROMPT</div>${esc(p.prompt)}</div>
+    <div class="toks">${toks.map(t=>`<div class="tok${t.has?'':' none'}" data-p="${t.i}" style="--tc:${hue[t.i]||''}">${esc(tokTxt(t.t))}</div>`).join('')}</div></div>`;
+  s+=`<div class="col" style="left:${COL.mod[0]}px;width:${COL.mod[1]}px">${head('mod','Model','Gemma-2-2B · 26 layers','a2')}
+    <div class="card"><div class="flow"><span id="fb">BF16</span>→<span id="fq"></span></div>
+    <div class="wgrid" id="wg">${W0.map(()=>'<i></i>').join('')}</div><div class="tiny">illustrative 12×12 weight block</div>
+    <div class="stat" id="mstat"></div></div></div>`;
+  s+=`<div class="col" style="left:${COL.lay[0]}px;width:${COL.lay[1]}px">${head('lay','Transcoders','26 × 16,384 features','a3')}
+    <div class="card"><div id="lrows">${Array.from({length:p.n_layers},(_,k)=>p.n_layers-1-k).map(l=>`<div class="lrow" data-l="${l}"><span class="n">L${l}</span><div class="lb"><i></i><u></u></div><span class="sq"></span></div>`).join('')}</div>
+    <div class="lpanel" id="lp"></div></div></div>`;
+  s+=`<div class="col" style="left:${COL.gra[0]}px;width:${COL.gra[1]}px">${head('gra','Attribution graph','','a4')}
+    ${bands.map(({b,ix})=>`<div class="band"><span class="tiny">${BAND[b]}</span><div class="bx">${ix.length?ix.map(([x,i])=>`<div class="box" data-b="${i}" data-p="${x.p}" tabindex="0" role="button" style="--tc:${hue[x.p]}"><b>${esc(boxName(x))}</b><div class="meta"></div><div class="kb"><i></i></div></div>`).join(''):'<span class="tiny" style="padding-top:10px">no group</span>'}</div></div>`).join('')}</div>`;
+  s+=`<div class="col" style="left:${COL.cmp[0]}px;width:${COL.cmp[1]}px">${head('cmp','Compare','edge Jaccard d_E vs BF16','a5')}
+    <div class="card"><div class="bars" id="cb"></div><div class="tiny">line: noise 95th pct (0.47)</div><div class="big" id="cnt"></div></div></div>`;
+  s+=`<div class="col" style="left:${COL.stb[0]}px;width:${COL.stb[1]}px">${head('stb','Stability','kept by k of 7 noise copies','a6')}
+    <div class="card"><div class="hist" id="hs">${Array.from({length:8},()=>'<div><i></i><u></u></div>').join('')}</div><div class="hx">${Array.from({length:8},(_,k)=>`<span>${k}</span>`).join('')}</div><div class="meta" id="sm" style="margin-top:8px"></div></div></div>`;
+  s+=`<div class="col" style="left:${COL.ans[0]}px;width:${COL.ans[1]}px">${head('ans','Next token','p(answer)','a7')}
+    <div class="answer" id="answer">${esc(p.answer.trim())}</div><div class="card"><div class="bars" id="ab"></div><div class="tiny" id="same"></div></div></div>`;
+  stage.innerHTML=s;
+  // height: tallest column
+  requestAnimationFrame(()=>{const hmax=Math.max(...[...stage.querySelectorAll('.col')].map(c=>c.offsetTop+c.offsetHeight));stage.style.height=(hmax+28)+'px';layout()});
+}
+
+// ---------- ribbons ----------
+let geom=null;
+function layout(){
+  const r0=stage.getBoundingClientRect(),rib=$('rib'),p=D[cur];
+  const rect=el=>{const r=el.getBoundingClientRect();return{l:r.left-r0.left,r:r.right-r0.left,t:r.top-r0.top,b:r.bottom-r0.top,y:(r.top+r.bottom)/2-r0.top}};
+  rib.setAttribute('width',stage.offsetWidth);rib.setAttribute('height',stage.offsetHeight);
+  const tok={},box={};
+  for(const el of stage.querySelectorAll('.tok'))tok[el.dataset.p]=rect(el);
+  for(const el of stage.querySelectorAll('.box'))box[el.dataset.b]=rect(el);
+  const ans=rect($('answer'));
+  const curve=(x1,y1,x2,y2)=>{const dx=Math.max(40,(x2-x1)*.45);return `M${x1.toFixed(1)},${y1.toFixed(1)}C${(x1+dx).toFixed(1)},${y1.toFixed(1)} ${(x2-dx).toFixed(1)},${y2.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`};
+  let s='';
+  p.boxes.forEach((b,i)=>{const t=tok[b.p],x=box[i];if(!t||!x)return;s+=`<path class="tb" data-b="${i}" data-p="${b.p}" d="${curve(t.r,t.y,x.l,x.y)}" stroke="${getComputedStyle(stage.querySelector(`.tok[data-p="${b.p}"]`)).getPropertyValue('--tc')}" stroke-opacity=".55"/>`});
+  p.sedges.forEach(([a,c,w],j)=>{if(c!==2000||a>=1000||!box[a])return;const x=box[a];s+=`<path class="ba" data-j="${j}" data-b="${a}" data-p="${p.boxes[a].p}" d="${curve(x.r,x.y,ans.l,ans.y)}" stroke-opacity=".7"/>`});
+  rib.innerHTML=s;geom=true;view();
+}
+
+// ---------- state ----------
+function set(o){
+  let full=false;
+  if(o.pid)o.i=D.findIndex(p=>p.id===o.pid);
+  if(o.i!==undefined&&o.i!==cur){cur=o.i;full=true;sel=null;lay=null;history.replaceState(null,'','#'+D[cur].id)}
+  if(o.cmp)cmp=o.cmp;
+  if(o.q!==undefined)q=o.q;
+  if(o.play!==undefined){clearInterval(timer);timer=null;if(o.play){q=!q;timer=setInterval(()=>{q=!q;view()},1800)}}
+  $('sel').value=String(cur);
+  for(const b of $('chips').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.id===D[cur].id);
+  for(const b of $('models').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.v===cmp);
+  if(full||!geom)build();else view();
+}
+
+function view(){
+  const p=D[cur],ci=M.indexOf(cmp),vi=q?ci:0,v=M[vi];
+  $('go').textContent=q?'← Back to BF16':`Quantize to ${NAME[cmp]} →`;$('play').setAttribute('aria-pressed',!!timer);
+  // model column
+  $('fq').textContent=NAME[cmp];$('fb').classList.toggle('on',!q);$('fq').classList.toggle('on',q);
+  const W=quantW(v),dif=W.map((w,k)=>Math.abs(w-W0[k])),cut=[...dif].sort((a,b)=>b-a)[Math.floor(dif.length*.15)];   // outline the 15% of cells that moved most
+  [...$('wg').children].forEach((c,k)=>{c.style.backgroundColor=wcol(W[k]);c.classList.toggle('d',q&&v!=='int8_rtn'&&dif[k]>cut)});
+  const st=STAT[v];$('mstat').innerHTML=`<span>relative weight error</span><b>${st[0]}</b><span>Δloss (nats/token)</span><b>${st[1]}</b><span>top-1 agreement</span><b>${st[2]}</b><span>output KL</span><b>${st[3]}</b><span>p(answer) here</span><b>${p.models[v].p.toFixed(2)}</b>`;
+  // layers
+  const Lb=p.layers.base,R=p.layers[v],mx=Math.max(...M.flatMap(m=>p.layers[m].map(r=>r[0])));
+  for(const row of $('lrows').children){const l=+row.dataset.l;
+    row.querySelector('i').style.width=(Math.sqrt(Lb[l][0]/mx)*100).toFixed(1)+'%';
+    row.querySelector('u').style.left=`calc(${(Math.sqrt(R[l][0]/mx)*100).toFixed(1)}% - 1px)`;row.querySelector('u').style.opacity=q?1:0;
+    const o=q?R[l][3]:10;row.querySelector('.sq').style.backgroundColor=o>=10?'#ffffff2a':`color-mix(in oklab,var(--mag) ${Math.min(100,(10-o)*25)}%,#ffffff2a)`;
+    row.classList.toggle('sel',l===lay)}
+  layerPanel();
+  // graph
+  $('sh-gra').textContent=`${p.models[v].n_feat.toLocaleString()} features · ${(p.models[v].n_edges/1000).toFixed(1)}k edges`;
+  const kept={};
+  for(const el of stage.querySelectorAll('.box')){const b=p.boxes[+el.dataset.b],inB=b.m.filter(m=>m[3]&1),k=inB.filter(m=>(m[3]>>ci)&1).length,nw=b.m.filter(m=>!(m[3]&1)&&(m[3]>>ci)&1).length;
+    kept[el.dataset.b]=q?k+nw:b.m.length;
+    el.querySelector('.meta').textContent=q?`${k}/${inB.length} kept${nw?` · +${nw} new`:''}`:`${b.m.length} feature${b.m.length>1?'s':''} · ${esc(BAND[b.b])}`;
+    el.querySelector('.kb i').style.width=(q?(inB.length?k/inB.length:1):1)*100+'%';
+    el.classList.toggle('ch',q&&(k<inB.length||nw>0));el.classList.toggle('sel',+el.dataset.b===sel)}
+  // ribbons
+  const maxA=Math.max(1e-6,...p.sedges.filter(e=>e[1]===2000&&e[0]<1000).map(e=>Math.abs(e[2][0])));
+  for(const el of $('rib').querySelectorAll('.tb'))el.style.strokeWidth=(2+Math.min(kept[el.dataset.b]||0,10)*1.6).toFixed(1);
+  for(const el of $('rib').querySelectorAll('.ba')){const w=p.sedges[+el.dataset.j][2],x=w[vi],chg=q&&Math.abs(x-w[0])>.25*Math.abs(w[0]);
+    el.setAttribute('class',`ba${x<0?' neg':''}${el.classList.contains('on')?' on':''}`);
+    el.style.stroke=chg?'var(--mag)':x<0?'var(--neg)':'var(--pos)';el.style.strokeWidth=(1+9*Math.abs(x)/maxA).toFixed(1)}
+  // compare
+  $('cb').innerHTML=M.slice(1).map(m=>{const d=p.models[m].dE||0;return `<div class="r${m===cmp?' on':''}"><span>${NAME[m]}</span><div class="t"><i style="width:${(d/.8*100).toFixed(1)}%"></i><span class="ref" style="left:${(.47/.8*100).toFixed(1)}%"></span></div><b>${d.toFixed(2)}</b></div>`}).join('');
+  const C=p.cloud,inB=C.filter(c=>c[4]&1),kp=inB.filter(c=>(c[4]>>ci)&1),dr=inB.length-kp.length,ad=C.filter(c=>!(c[4]&1)&&(c[4]>>ci)&1).length;
+  $('cnt').innerHTML=`<div><b>${q?kp.length:inB.length}</b><span>${q?'kept':'BF16'}</span></div><div class="m"><b>${q?dr:'–'}</b><span>dropped</span></div><div class="m"><b>${q?ad:'–'}</b><span>new</span></div>`;
+  // stability
+  const cnt=Array(8).fill(0),kc=Array(8).fill(0);for(const c of inB){if(c[3]<0)continue;cnt[c[3]]++;if((c[4]>>ci)&1)kc[c[3]]++}
+  const cm=Math.max(...cnt,1);
+  [...$('hs').children].forEach((d,k)=>{d.querySelector('i').style.height=(Math.sqrt(cnt[k]/cm)*100).toFixed(1)+'%';const u=d.querySelector('u');u.style.bottom=(cnt[k]?kc[k]/cnt[k]*100:0).toFixed(1)+'%';u.style.opacity=q&&cnt[k]?1:0});
+  const mean=a=>a.length?(a.reduce((x,y)=>x+y,0)/a.length).toFixed(1):'–';
+  $('sm').innerHTML=q?`Features ${NAME[cmp]} drops were kept by <b>${mean(inB.filter(c=>!((c[4]>>ci)&1)).map(c=>c[3]))}</b> of 7 copies on average; the ones it keeps by <b>${mean(kp.map(c=>c[3]))}</b>.<br><span class="tiny">grey: BF16 features per score (√ scale) · magenta: share kept</span>`:`Grey: BF16 features by how many of 7 noise copies keep them (√ scale). Quantize to see which survive.`;
+  // answer
+  $('ab').innerHTML=['base',cmp].map(m=>`<div class="r${m===cmp&&q?' on':''}"><span>${NAME[m]}</span><div class="t"><i style="width:${(p.models[m].p*100).toFixed(1)}%"></i></div><b>${p.models[m].p.toFixed(2)}</b></div>`).join('');
+  $('same').textContent=`same top token in ${NAME[cmp]}`;
+  panel();
+}
+
+// ---------- layers panel ----------
+function layerPanel(){
+  const p=D[cur],v=q?cmp:'base',Lb=p.layers.base,R=p.layers[v];
+  if(lay===null){let lo=0;p.layers[cmp].forEach((r,i)=>{if(r[3]<p.layers[cmp][lo][3])lo=i});lay=lo}
+  const bs=new Set(Lb[lay][2].map(([pp,f])=>pp+'/'+f));
+  $('lp').innerHTML=`<div class="step"><button id="lu" aria-label="Previous layer">‹</button><span>layer <b>${lay}</b>/${p.n_layers-1} · ${NAME[v]}</span><button id="ld" aria-label="Next layer">›</button></div>
+   <div class="tiny">${R[lay][0]} active${q?` · ${R[lay][3]} of BF16’s top 10 kept`:''}</div>
+   <ol>${R[lay][2].map(([pp,f,a])=>{const d=lab(lay,f);return `<li class="${q&&!bs.has(pp+'/'+f)?'new':''}">${d?esc(short(d)):'#'+f} <span class="tiny">at ${esc(tokTxt(p.tokens[pp]))}</span></li>`}).join('')}</ol>`;
+  $('lu').onclick=()=>{lay=(lay+p.n_layers-1)%p.n_layers;view()};$('ld').onclick=()=>{lay=(lay+1)%p.n_layers;view()};
+}
+
+// ---------- trace on hover ----------
+function trace(kind,id){
+  const on=kind!==null;stage.classList.toggle('dim',on);
+  for(const el of stage.querySelectorAll('.on'))el.classList.remove('on');
+  if(!on)return;
+  const p=D[cur],bix=kind==='p'?p.boxes.map((b,i)=>[b,i]).filter(([b])=>b.p===+id).map(([,i])=>i):[+id];
+  const pp=kind==='p'?+id:p.boxes[+id].p,tc=getComputedStyle(stage.querySelector(`.tok[data-p="${pp}"]`)).getPropertyValue('--tc');
+  stage.querySelector(`.tok[data-p="${pp}"]`).classList.add('on');
+  const L=new Set();
+  for(const i of bix){stage.querySelector(`.box[data-b="${i}"]`)?.classList.add('on');for(const el of stage.querySelectorAll(`#rib [data-b="${i}"]`))el.classList.add('on');for(const m of p.boxes[i].m)L.add(m[0])}
+  for(const row of $('lrows').children)if(L.has(+row.dataset.l)){row.classList.add('on');row.style.setProperty('--tc',tc)}
+}
+stage.addEventListener('pointerover',e=>{const t=e.target.closest('.tok:not(.none)'),b=e.target.closest('.box'),r=e.target.closest('#rib path');
+  if(b)trace('b',b.dataset.b);else if(r)trace('b',r.dataset.b);else if(t)trace('p',t.dataset.p);else trace(null)});
+stage.addEventListener('pointerleave',()=>trace(null));
+stage.addEventListener('click',e=>{const b=e.target.closest('.box'),h=e.target.closest('h2[data-a]'),l=e.target.closest('.lrow');
+  if(h){$(h.dataset.a).scrollIntoView({behavior:'smooth'});return}
+  if(l){lay=+l.dataset.l;view();return}
+  if(b){sel=+b.dataset.b;view()}});
+stage.addEventListener('keydown',e=>{const b=e.target.closest('.box');if(b&&(e.key==='Enter'||e.key===' ')){e.preventDefault();sel=+b.dataset.b;view()}});
+
+// ---------- drawer: the features of the selected box ----------
+const snippet=ex=>`<div class="ex">${ex[0].map((t,i)=>`<span style="background:rgba(240,120,40,${(ex[1][i]/9*.8).toFixed(2)})">${esc(t)}</span>`).join('')}</div>`;
+function panel(){
+  const p=D[cur],ci=M.indexOf(cmp);
+  $('panel').classList.toggle('open',sel!==null&&!!p.boxes[sel]);
+  if(sel===null||!p.boxes[sel])return;
+  const b=p.boxes[sel];
+  $('panel').innerHTML=`<button class="x" id="px" aria-label="Close">✕</button><h3>${esc(boxName(b))}</h3><p class="meta" style="margin:4px 0 0">token ${esc(JSON.stringify(p.tokens[b.p]))} · ${BAND[b.b]} · ${b.m.length} feature${b.m.length>1?'s':''}</p>`+
+   b.m.slice(0,6).map(m=>{const [l,f,st,k,inf,act]=m,info=F[l+'/'+f],mx=Math.max(act[0],act[ci],1e-6);
+    return `<div class="feat"><h4>${esc(info?.label||'No description on Neuronpedia yet')}</h4>
+     <div class="meta">L${l} · #${f} · ${st>=0?`kept by ${st} of 7 noise copies`:'not in the BF16 graph'} · ${(k>>ci)&1?`in ${NAME[cmp]}`:`<span style="color:var(--mag)">dropped by ${NAME[cmp]}</span>`}</div>
+     <div class="abar"><span>BF16</span><div><i style="width:${(act[0]/mx*100).toFixed(0)}%"></i></div><b>${act[0].toFixed(1)}</b></div>
+     <div class="abar q"><span>${NAME[cmp]}</span><div><i style="width:${(act[ci]/mx*100).toFixed(0)}%"></i></div><b>${act[ci].toFixed(1)}</b></div>
+     ${info?.ex?.length?snippet(info.ex[0]):''}
+     ${info?.top?.length?`<div class="meta" style="margin-top:6px">Pushes up: <span class="mono">${info.top.map(esc).join(' · ')}</span></div>`:''}
+     <div class="meta" style="margin-top:6px"><a href="https://www.neuronpedia.org/gemma-2-2b/${l}-gemmascope-transcoder-16k/${f}" target="_blank" rel="noopener">Open on Neuronpedia</a></div></div>`}).join('')+
+   (b.m.length>6?`<p class="meta" style="margin:12px 0 0">and ${b.m.length-6} more</p>`:'');
+  $('px').onclick=()=>{sel=null;view()};
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sel!==null){sel=null;view()}});
+
+// ---------- controls ----------
+$('models').insertAdjacentHTML('beforeend',M.slice(1).map(v=>`<button class="chip" data-v="${v}">${NAME[v]}</button>`).join(''));
+$('models').onclick=e=>{const v=e.target.dataset.v;if(v)set({cmp:v,q:true,play:false})};
+$('go').onclick=()=>set({q:!q,play:false});
+$('play').onclick=()=>set({play:!timer});
+$('sel').onchange=()=>set({i:+$('sel').value});
+$('rnd').onclick=()=>set({i:Math.floor(Math.random()*D.length)});
+$('chips').onclick=e=>{const b=e.target.closest('button');if(b)set({pid:b.dataset.id})};
+addEventListener('hashchange',()=>{const i=D.findIndex(p=>p.id===location.hash.slice(1));if(i>=0&&i!==cur)set({i})});
+let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>D.length&&layout(),150)});
+
+(async()=>{
+  try{D=await (await fetch('data.json')).json()}catch(err){$('load').textContent='Could not load the graph data.';return}
+  $('sel').innerHTML=D.map((p,i)=>`<option value="${i}">…${esc(p.prompt.slice(-34))} → ${esc(p.answer.trim())}</option>`).join('');
+  $('chips').innerHTML=EX.map(id=>{const p=D.find(x=>x.id===id);return p?`<button class="chip" data-id="${id}">…${esc(p.prompt.slice(-18).trim())}<span class="ans">${esc(p.answer.trim())}</span></button>`:''}).join('');
+  const h=D.findIndex(p=>p.id===location.hash.slice(1));
+  cur=-1;set({i:h>=0?h:D.findIndex(p=>p.id===EX[0])});
+  try{F=await (await fetch('features.json')).json();build()}catch(e){}
+})();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Analysis and figures from the saved results (CPU)
+numpy
+pandas
+scipy
+scikit-learn
+statsmodels
+matplotlib
+pytest
+# Full pipeline (GPU): also installs torch and transformers
+circuit-tracer==0.5.5
+bitsandbytes>=0.45
+datasets

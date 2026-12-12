@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rashomon circuits explorer</title>
+<meta name="claude:search" content="An interactive explorer of attribution graphs for Gemma-2-2B on 60 prompts. Each circuit is drawn as labelled groups of transcoder features joined by arrows, and can be flipped between the full-precision model and INT8, NF4, GPTQ or INT4 quantized versions or a matched-noise copy. Open a group to see its features with highlighted example text and activation bars, see which features fire at every layer, and follow a guided tour. Styled like the circuit diagrams of interpretability research posts.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#121212);--ink:light-dark(#1d1c1a,#ecebe7);--ink2:light-dark(#5f5c55,#a9a69e);--ink3:light-dark(#8d8a82,#7d7a73);
+--line:light-dark(#1d1c1a14,#ecebe71a);--soft:light-dark(#f6f5f1,#1a1a19);
+--box:light-dark(#ebe7db,#2b2925);--boxe:light-dark(#a8a28e,#5d5849);--arrow:light-dark(#6b3a2e,#c9906f);--neg:light-dark(#5f88a3,#7fa9c4);
+--mag:light-dark(#c4106f,#ff5aa8);--hot:240,120,40}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1320px;margin:0 auto;padding-inline:max(16px,3vw)}
+h1,h2,h3{font-weight:600;line-height:1.1;margin:0}
+h1{font-size:clamp(28px,3.2vw,40px)}h2{font-size:clamp(22px,2.4vw,28px)}h3{font-size:16px}
+p{max-width:68ch;margin:0 0 12px}
+a{color:var(--mag)}
+.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+header{padding-block:24px 12px}
+header p{color:var(--ink2);margin:8px 0 0}
+.bar{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;padding-block:12px;border-bottom:1px solid var(--line)}
+.grp{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.lbl{font-size:14px;color:var(--ink2);margin-right:4px}
+select,button{font:inherit;font-size:15px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;min-height:40px;padding:0 12px;cursor:pointer;transition:background-color .15s,color .15s,border-color .15s}
+select{max-width:min(100%,340px)}
+button:hover{background:var(--soft)}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.pri{background:var(--mag);border-color:var(--mag);color:#fff}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--mag);outline-offset:2px}
+.main{padding-block:16px 24px}
+.fig{background:var(--soft);border-radius:16px;padding:16px;overflow-x:auto}
+.fig svg{display:block;min-width:640px}
+#cloud{width:100%}
+svg text{font:13px Overpass,system-ui,sans-serif;fill:var(--ink)}
+.sn{cursor:pointer}
+.sn .c0,.sn .c1,.sn .c2{fill:var(--box);stroke:var(--boxe);stroke-width:1}
+.sn .lab{font-size:13.5px;font-weight:500}
+.sn .sub{font-size:12px;fill:var(--ink2)}
+.sn .kb{fill:var(--ink3)}.sn .kl{fill:var(--mag)}
+.sn.sel .c0{stroke:var(--ink);stroke-width:2}
+.sn.ch .c0{stroke:var(--mag);stroke-width:2}
+.ar{fill:none;stroke-linejoin:round}
+.ar.pos{stroke:var(--arrow)}.ar.neg{stroke:var(--neg);stroke-dasharray:5 4}
+.ar.chg{stroke:var(--mag)}
+.dim .sn:not(.on),.dim .ar:not(.on),.dim .em:not(.on){opacity:.15}
+.ar.on{animation:flow 1s linear infinite;stroke-dasharray:6 4}
+@keyframes flow{to{stroke-dashoffset:-20}}
+@media(prefers-reduced-motion:no-preference){.sn,.ar,.sn rect,.sn .kl,.sn .kb{transition:opacity .45s,stroke-width .6s,stroke .45s,width .6s,x .6s}}
+@media(prefers-reduced-motion:no-preference){.sn{animation:rise .5s cubic-bezier(.2,.7,.2,1) both}.ar:not(.on){animation:fade .5s ease-out both}}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}@keyframes fade{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.ar.on{animation:none}}
+.strip{font:15px "IBM Plex Mono",ui-monospace,monospace}
+.answer rect{fill:var(--ink)}.answer text{fill:var(--bg);font:500 15px "IBM Plex Mono",monospace}
+.legend{display:flex;flex-wrap:wrap;gap:4px 20px;font-size:13px;color:var(--ink2);margin-top:12px}
+.legend span{display:inline-flex;align-items:center;gap:8px}
+.sw{width:24px;border-top:3px solid}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(400px,100vw);overflow-y:auto;overscroll-behavior:contain;z-index:5;border-radius:16px 0 0 16px;box-shadow:-8px 0 32px #0000002e;transform:translateX(105%);visibility:hidden;transition:transform .35s cubic-bezier(.2,.7,.2,1),visibility .35s}
+.drawer.open{transform:none;visibility:visible}
+.drawer .x{position:sticky;top:0;float:right;margin:-4px -4px 0 8px}
+.card{border:1px solid var(--line);border-radius:16px;padding:16px;background:var(--bg)}
+.tour{background:var(--soft);border:0;display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;margin-bottom:12px}
+.tour>div:first-child{flex:1 1 420px}
+.tour p{font-size:15px;margin:4px 0 0}
+.tour .nav{display:flex;align-items:center;gap:8px}
+.tour .pg{flex:1;text-align:center;font-size:13px;color:var(--ink3)}
+.meta{font-size:13px;color:var(--ink2)}
+.feat{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.feat h4{margin:0;font-size:15px;font-weight:500;line-height:1.35}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+.chips span{font-size:12px;border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--ink3)}
+.chips span.y{color:var(--ink);border-color:var(--ink3)}
+.abar{display:grid;grid-template-columns:52px minmax(0,1fr) 44px;gap:8px;align-items:center;font-size:12px;margin-top:4px;color:var(--ink2)}
+.abar div{height:8px;background:var(--soft);border-radius:4px;overflow:hidden}
+.abar i{display:block;height:100%;background:var(--ink3);border-radius:4px;transition:width .5s}
+.abar.q i{background:var(--mag)}
+.abar b{font-weight:500;color:var(--ink);text-align:right;font-variant-numeric:tabular-nums}
+.ex{font:12.5px/1.9 "IBM Plex Mono",monospace;margin-top:8px;padding:6px 8px;background:var(--soft);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ex span{border-radius:3px}
+.layers{padding-block:8px 24px}
+.lg{display:grid;grid-template-columns:repeat(26,minmax(0,1fr));gap:4px;align-items:end;height:150px;margin-top:16px}
+.lc{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;height:100%;cursor:pointer;border-radius:6px;padding-bottom:4px}
+.lc:hover,.lc.sel{background:var(--soft)}
+.lc .b{width:70%;border-radius:3px 3px 0 0;background:var(--ink3);position:relative;transition:height .5s}
+.lc .b i{position:absolute;left:0;right:0;bottom:0;border-top:2px solid var(--mag);transition:height .5s}
+.ov{display:grid;grid-template-columns:repeat(26,minmax(0,1fr));gap:4px;margin-top:4px}
+.ov span{height:14px;border-radius:3px}
+.lx{display:grid;grid-template-columns:repeat(26,minmax(0,1fr));gap:4px;font-size:11px;color:var(--ink3);text-align:center;margin-top:4px}
+.lt{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:16px}
+@media(max-width:700px){.lt{grid-template-columns:minmax(0,1fr)}}
+.lt ol{margin:8px 0 0;padding-left:20px;font-size:14px}
+.lt li{margin-bottom:6px}
+.lt li.new{color:var(--mag)}
+article{padding-block:32px;border-top:1px solid var(--line)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:40px}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:24px;margin-bottom:32px}
+.nums b{display:block;font-size:clamp(28px,3vw,36px);font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums}
+.nums span{color:var(--ink2);font-size:14px}
+.rows .r{display:grid;grid-template-columns:96px minmax(0,1fr) 64px;gap:12px;align-items:center;font-size:14px;margin:8px 0}
+.track{position:relative;height:12px;background:var(--soft);border-radius:6px}
+.track i{position:absolute;top:0;bottom:0;border-radius:6px;background:var(--ink3)}
+.track i.a{background:var(--mag)}
+.track .z{position:absolute;top:-4px;bottom:-4px;width:1px;background:var(--ink)}
+.rows b{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
+details{border-top:1px solid var(--line);padding-block:20px}
+summary{cursor:pointer;font-weight:600;font-size:18px;min-height:44px;display:flex;align-items:center}
+#cloud{display:block;width:100%;min-width:600px;height:480px}
+.c{transition:fill .4s,opacity .4s}
+footer{border-top:1px solid var(--line);padding-block:24px;color:var(--ink2);font-size:13px}
+#load{padding:80px 0;text-align:center;color:var(--ink2)}
+</style>
+</head>
+<body>
+<header class="wrap">
+<h1>Same answer, different circuits</h1>
+<p>How Gemma-2-2B's attribution graphs change when the model is quantized, while its answer stays the same. Click a box to see its features. Or follow one prompt step by step in the <a href="pipeline.html">pipeline view</a>.</p>
+</header>
+
+<div class="wrap">
+<div class="bar">
+<div class="grp"><span class="lbl">Prompt</span><button id="prev" aria-label="Previous prompt">←</button><select id="pick" aria-label="Prompt"></select><button id="next" aria-label="Next prompt">→</button><button id="rnd">Random</button></div>
+<div class="grp" id="models" role="group" aria-label="Model to compare"><span class="lbl">Compare with</span></div>
+<div class="grp" role="group" aria-label="Which model to show"><span class="lbl">Show</span><button id="vb">BF16</button><button id="vq"></button><button id="play" class="pri">Play</button></div>
+</div>
+
+<div class="main">
+<div class="card tour" id="tour"></div>
+<div class="fig"><div id="load">Loading graphs…</div><svg id="dg" role="img" aria-label="Circuit diagram"></svg></div>
+<div class="legend" id="legend"></div>
+</div>
+<aside class="card drawer" id="panel" aria-label="Features in the selected box"></aside>
+
+<section class="layers" id="layers">
+<h2>Which features fire at each layer</h2>
+<p class="meta" style="margin-top:8px">Bars: how many transcoder features are active in each layer of BF16 (square-root scale), with the compared model's count as the magenta line. Squares: of BF16's 10 strongest features in that layer, how many are also among the compared model's 10 strongest (grey = all 10, more magenta = fewer). Click a layer.</p>
+<div class="lg" id="lg"></div>
+<div class="ov" id="ov"></div>
+<div class="lx" id="lx"></div>
+<div class="lt" id="lt"></div>
+</section>
+
+<details id="all"><summary>Every feature of the graph, as a map</summary>
+<p class="meta">Each dot is one feature of a pruned graph, placed by layer (up) and token (across). Grey: in both graphs. Magenta ring: BF16 only. Magenta dot: only in the compared model.</p>
+<div class="fig"><svg id="cloud"></svg></div>
+</details>
+
+<article>
+<div class="nums">
+<div><b>75–81%</b><span>of BF16's graph edges are kept by a 4-bit model on prompts with the same answer</span></div>
+<div><b>0.41–0.42</b><span>edge distance from random weight noise of INT4's size, against 0.31–0.39 for the 4-bit models</span></div>
+<div><b>96–98%</b><span>of edges kept by all 7 noise copies survive 4-bit quantization, against 34–40% of edges kept by none</span></div>
+</div>
+<div class="cols">
+<div>
+<h2>How to read the diagram</h2>
+<p>An attribution graph explains one answer as features, directions the transcoders learned to read from the model, and the linear effects between them. The diagram groups the 30 most influential features of each graph by token and by layer band (0–5, 6–12, 13–19, 20–25). Each box is named after its most influential feature's Neuronpedia description. Groups are made automatically, not curated by hand, so some names will be rough.</p>
+<p>Brown arrows push the next group up; blue dashed arrows push it down. Width is the arrow's share of the strongest input to the same box. The bar under each box shows, for a quantized model, how many of its BF16 features that model still has; for BF16 it shows the average stability, how many of 7 noisy copies of the model keep them.</p>
+</div>
+<div>
+<h2>Do stable edges tell the truth?</h2>
+<p>We zeroed 400 features per prompt, one at a time, and compared what happened with what the BF16 graph predicted. The bars show how much better the prediction is for edges all 7 noise copies keep than for edges at most 2 keep (difference in Spearman ρ, 95% CI).</p>
+<div class="rows" id="fb"></div>
+<p class="meta">Edges: better in every model. Single features' effects on the answer were poorly predicted in every tier (ρ ≈ 0.05), also in FP32.</p>
+</div>
+</div>
+</article>
+</div>
+
+<footer><div class="wrap">Gemma-2-2B · Gemma Scope 16k transcoders · circuit-tracer 0.5.5 · 60 prompts on two-hop facts, addition and antonyms · pruning at node 0.8, edge 0.98 · feature descriptions and examples from <a href="https://www.neuronpedia.org/gemma-2-2b">Neuronpedia</a></div></footer>
+
+<script>
+{
+const M=['base','int8_rtn','nf4','gptq4','int4_rtn','gauss_s0'];
+const NAME={base:'BF16',int8_rtn:'INT8',nf4:'NF4',gptq4:'GPTQ-4',int4_rtn:'INT4',gauss_s0:'Noise copy'};
+const TASK={twohop:'Two-hop fact',add:'Addition',antonym:'Antonym'};
+const BAND=['layers 0–5','layers 6–12','layers 13–19','layers 20–25'];
+const FB=[['BF16',.045,.035,.055],['FP32',.034,.025,.044],['INT4',.079,.070,.088],['NF4',.066,.055,.076],['GPTQ-4',.067,.056,.076],['Features',-.025,-.075,.025]];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const dg=$('dg');
+let D=[],F={},cur=0,cmp='int4_rtn',q=false,timer=null,sel=null,lay=null,step=0,geo=null;
+
+const lab=(l,f)=>F[l+'/'+f]?.label||'';
+const short=s=>{s=String(s);s=s.replace(/^(the |a |an )/i,'').replace(/^(variety of |range of |mentions? of |references? to |instances of |occurrences of |words? related to |terms? related to |text relat(ed|ing) to |phrases? related to |various )+/i,'').replace(/^(the |a |an )/i,'').split(/[,;.(]| and /)[0].trim();return s.length>40?s.slice(0,39)+'…':s};
+const wrap=(s,w)=>{const n=Math.max(8,Math.floor((w-14)/7.2)),out=[''];for(const t of s.split(' ')){const c=out.length-1;if((out[c]+' '+t).trim().length<=n)out[c]=(out[c]+' '+t).trim();else if(out.length<2)out.push(t);else{out[c]=(out[c]+' '+t).slice(0,n-1)+'…';break}}return out.map(t=>t.length>n?t.slice(0,n-1)+'…':t)};
+const boxName=b=>{for(const m of b.m){const s=lab(m[0],m[1]);if(s)return short(s)}return `L${b.m[0][0]} #${b.m[0][1]}`};
+
+const TOUR=[
+ {t:'Read the circuit',x:'Each box is a group of features the model uses on this prompt, named after its strongest feature. Arrows carry evidence up from the prompt to the answer at the top.',s:{pid:'twohop-0031',q:false,sel:null}},
+ {t:'Open a box',x:'Click any box and a panel slides in with the features inside it: what each responds to in real text (highlighted), what it pushes the model to say, and how strongly it fires here.',s:{pid:'twohop-0031',q:false,sel:'max'}},
+ {t:'Quantize to 4 bits',x:'Same prompt, INT4 weights, same answer. The bar under each box shows how many of its features INT4 still has; magenta marks what it lost. Arrows that change by more than a quarter turn magenta.',s:{pid:'twohop-0031',cmp:'int4_rtn',q:true,sel:'max'}},
+ {t:'Flip between them',x:'Playing. The skeleton holds; what changes is inside the boxes. Hover a box to trace its inputs and outputs.',s:{pid:'twohop-0031',cmp:'int4_rtn',play:true,sel:null}},
+ {t:'Layer by layer',x:'Below the diagram, every layer: how many features fire, and how many of BF16’s 10 strongest are still among INT4’s 10 strongest. Activations barely move; the graph moves more.',s:{pid:'twohop-0031',cmp:'int4_rtn',q:true,scroll:'layers'}},
+ {t:'Noise does the same',x:'This is BF16 with random weight noise of INT4’s size. It changes the circuit about as much, so the change is not specific to quantization.',s:{pid:'twohop-0031',cmp:'gauss_s0',q:true,sel:null}},
+ {t:'Your turn',x:'Pick any of the 60 prompts or press Random. Addition prompts have quite different circuits.',s:{}}];
+
+$('models').insertAdjacentHTML('beforeend',M.slice(1).map(v=>`<button data-v="${v}">${NAME[v]}</button>`).join(''));
+$('models').onclick=e=>{const v=e.target.dataset.v;if(v)set({cmp:v,q:true,play:false})};
+$('vb').onclick=()=>set({q:false,play:false});$('vq').onclick=()=>set({q:true,play:false});
+$('play').onclick=()=>set({play:!timer});
+$('pick').onchange=()=>set({i:+$('pick').value});
+$('prev').onclick=()=>set({i:(cur+D.length-1)%D.length});
+$('next').onclick=()=>set({i:(cur+1)%D.length});
+$('rnd').onclick=()=>set({i:Math.floor(Math.random()*D.length)});
+addEventListener('hashchange',()=>{const i=D.findIndex(p=>p.id===location.hash.slice(1));if(i>=0&&i!==cur)set({i})});
+
+function set(o){
+  let full=false;
+  if(o.pid)o.i=D.findIndex(p=>p.id===o.pid);
+  if(o.i!==undefined&&o.i!==cur){cur=o.i;full=true;sel=null;lay=null;history.replaceState(null,'','#'+D[cur].id)}
+  if(o.cmp&&o.cmp!==cmp){cmp=o.cmp;full=true}
+  if(o.q!==undefined)q=o.q;
+  if(o.sel!==undefined)sel=o.sel==='max'?maxBox():o.sel;
+  if(o.play!==undefined){clearInterval(timer);timer=null;if(o.play){q=!q;timer=setInterval(()=>{q=!q;view()},1600)}}
+  $('pick').value=String(cur);
+  for(const b of $('models').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.v===cmp);
+  if(full||!geo){draw();layers();cloud()}
+  view();tour();
+  if(o.scroll)$(o.scroll).scrollIntoView({behavior:'smooth',block:'start'});
+}
+const maxBox=()=>{const B=D[cur].boxes;let bi=0,bx=-1;B.forEach((b,i)=>{const s=b.m.reduce((a,m)=>a+m[4][0],0);if(s>bx){bx=s;bi=i}});return bi};
+
+// ---------- circuit diagram ----------
+function draw(){
+  const p=D[cur],B=p.boxes,nU=[...new Set(B.map(b=>b.p))].reduce((a,c)=>a+1+Math.max(...B.filter(b=>b.p===c).map(b=>b.c)),0);
+  const W=Math.max(dg.parentNode.clientWidth-32,640,nU*112+100),LM=88;
+  dg.style.width=W+'px';
+  const cols=[...new Set(B.map(b=>b.p))].sort((a,b)=>a-b);
+  // each token column is as wide as its most crowded row (a crowded group is split into side-by-side boxes)
+  const units=cols.map(c=>1+Math.max(...B.filter(b=>b.p===c).map(b=>b.c))),U=units.reduce((a,b)=>a+b,0),uw=(W-LM-12)/U;
+  const cx0=cols.map((_,i)=>LM+units.slice(0,i).reduce((a,b)=>a+b,0)*uw),ccx=cols.map((_,i)=>cx0[i]+units[i]*uw/2);
+  const top=72,rowH=104,boxH=72,H=top+4*rowH+96,bw=Math.min(200,uw-14);
+  dg.setAttribute('viewBox',`0 0 ${W} ${H}`);dg.style.height=H+'px';
+  const pos=B.map(b=>{const i=cols.indexOf(b.p),n=1+Math.max(...B.filter(o=>o.p===b.p&&o.b===b.b).map(o=>o.c)),x=ccx[i]+(b.c-(n-1)/2)*uw,y=top+(3-b.b)*rowH+18;return{x,y,top:y,bot:y+boxH}});
+  // prompt strip: tokens laid out by length; each box column is tied to its token
+  const tk=p.tokens.map(t=>t==='<bos>'?'':t),chars=tk.reduce((a,t)=>a+Math.max(t.length,1),0);
+  const unit=Math.min(9,(W-LM-12)/chars),sy=H-28;let x=LM;   // 15px Plex Mono is 9px a character
+  const tx=tk.map(t=>{const c=x+Math.max(t.length,1)*unit/2;x+=Math.max(t.length,1)*unit;return c});
+  let s=`<defs>${['arrow','neg','mag'].map(k=>`<marker id="m-${k}" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--${k})"/></marker>`).join('')}</defs>`;
+  for(let b=0;b<4;b++)s+=`<text x="4" y="${top+(3-b)*rowH+18+boxH/2+4}" style="font-size:12px;fill:var(--ink3)">${BAND[b].replace('layers ','L')}</text>`;
+  s+=`<text class="strip" x="${LM}" y="${sy}" style="font-size:${(unit/0.6).toFixed(1)}px">${tk.map((t,i)=>`<tspan data-t="${i}">${esc(t)}</tspan>`).join('')}</text>`;
+  const ax=Math.min(Math.max(ccx[cols.length-1],LM+70),W-82);   // the answer sits above the last token's column
+  s+=`<g class="answer"><rect x="${ax-70}" y="8" width="140" height="34" rx="8"/><text x="${ax}" y="31" text-anchor="middle">${esc(p.answer.trim())}</text></g>`;
+  for(const c of cols)s+=`<path class="em" data-p="${c}" d="M${tx[c].toFixed(1)},${sy-18} L${ccx[cols.indexOf(c)].toFixed(1)},${top+4*rowH+30}" stroke="var(--ink3)" stroke-width="1" stroke-dasharray="2 3" fill="none"/>`;
+  // arrows: elbows from a box's top to the target's bottom, or to the answer
+  const end=id=>id===2000?{x:ax,bot:42}:id>=1000?null:pos[id];
+  const maxIn={};for(const [a,c,w] of p.sedges)if(a<1000)maxIn[c]=Math.max(maxIn[c]||0,Math.abs(w[0]));
+  geo={pos};
+  p.sedges.forEach(([a,c,w],j)=>{
+    if(a>=1000)return;
+    const A=pos[a],C=end(c);if(!C)return;
+    if(c<1000&&B[a].p===B[c].p&&B[a].b===B[c].b)return;   // edges inside one split group stay inside it
+    if(Math.abs(w[0])/(maxIn[c]||1)<.12&&Math.max(...w.map(Math.abs))/(maxIn[c]||1)<.12)return;
+    const off=((j%5)-2)*5,ym=Math.min(A.top-14,C.bot+18+off),side=C.bot>A.top-20&&c!==2000;
+    const d=side?`M${A.x+(C.x>A.x?bw/2:-bw/2)},${A.top+boxH/2+off}H${C.x+(C.x>A.x?-bw/2-6:bw/2+6)}`:Math.abs(A.x-C.x)<2?`M${A.x},${A.top}V${C.bot+6}`:`M${(A.x+off).toFixed(1)},${A.top}V${ym}H${(C.x+off).toFixed(1)}V${C.bot+6}`;
+    s+=`<path class="ar" data-j="${j}" data-a="${a}" data-c="${c}" d="${d}" style="animation-delay:${560+B[a].b*120}ms"/>`;
+  });
+  B.forEach((b,i)=>{const {x,y}=pos[i];
+    s+=`<g class="sn" data-b="${i}" tabindex="0" role="button" aria-label="${esc(boxName(b))}" style="animation-delay:${b.b*120}ms">
+     <rect class="c2" x="${x-bw/2+6}" y="${y+6}" width="${bw}" height="${boxH}" rx="8"/><rect class="c1" x="${x-bw/2+3}" y="${y+3}" width="${bw}" height="${boxH}" rx="8"/><rect class="c0" x="${x-bw/2}" y="${y}" width="${bw}" height="${boxH}" rx="8"/>
+     <text class="lab" x="${x}" y="${y+22}" text-anchor="middle">${wrap(boxName(b),bw).map((t,k)=>`<tspan x="${x}" dy="${k?16:0}">${esc(t)}</tspan>`).join('')}</text>
+     <text class="sub" x="${x}" y="${y+54}" text-anchor="middle"></text>
+     <rect class="kb" x="${x-bw/2+12}" y="${y+boxH-12}" width="${bw-24}" height="4" rx="2"/><rect class="kl" x="${x-bw/2+12}" y="${y+boxH-12}" width="0" height="4" rx="2"/></g>`});
+  dg.innerHTML=s;$('load')?.remove();
+}
+
+function view(){
+  const p=D[cur],ci=M.indexOf(cmp),vi=q?ci:0;
+  $('vq').textContent=NAME[cmp];$('vb').setAttribute('aria-pressed',!q);$('vq').setAttribute('aria-pressed',q);$('play').textContent=timer?'Pause':'Play';
+  const maxIn={};for(const [a,c,w] of p.sedges)if(a<1000)maxIn[c]=Math.max(maxIn[c]||0,Math.abs(w[0]));
+  for(const el of dg.querySelectorAll('.ar')){
+    const [a,c,w]=p.sedges[+el.dataset.j],v=w[vi],n=Math.abs(v)/(maxIn[c]||1),chg=q&&Math.abs(v-w[0])>.25*Math.abs(w[0]);
+    el.setAttribute('class',`ar ${v<0?'neg':'pos'}${chg?' chg':''}${el.classList.contains('on')?' on':''}`);
+    el.style.strokeWidth=(1+3.5*Math.min(n,1.3)).toFixed(2);el.style.opacity=n<.05?.15:1;
+    el.setAttribute('marker-end',`url(#m-${chg?'mag':v<0?'neg':'arrow'})`);
+  }
+  for(const g of dg.querySelectorAll('.sn')){
+    const b=p.boxes[+g.dataset.b],inB=b.m.filter(m=>m[3]&1),kept=inB.filter(m=>(m[3]>>ci)&1).length,nw=b.m.filter(m=>!(m[3]&1)&&(m[3]>>ci)&1).length;
+    const kb=g.querySelector('.kb'),kl=g.querySelector('.kl'),full=+kb.getAttribute('width'),x0=+kb.getAttribute('x');
+    let sub,fr;
+    if(q){fr=inB.length?kept/inB.length:1;sub=`${kept}/${inB.length} kept${nw?` +${nw}`:''}`;g.classList.toggle('ch',kept<inB.length||nw>0)}
+    else{fr=inB.length?inB.reduce((a,m)=>a+Math.max(m[2],0),0)/inB.length/7:1;sub=`${b.m.length} feature${b.m.length>1?'s':''}`;g.classList.remove('ch')}
+    kl.setAttribute('x',x0+full*fr);kl.setAttribute('width',full*(1-fr));
+    g.querySelector('.sub').textContent=sub;g.classList.toggle('sel',+g.dataset.b===sel);
+  }
+  $('legend').innerHTML=`<span><i class="sw" style="border-color:var(--arrow)"></i>excites</span><span><i class="sw" style="border-color:var(--neg);border-top-style:dashed"></i>inhibits</span>`+
+   (q?`<span><i class="sw" style="border-color:var(--mag)"></i>changed by more than 25% in ${NAME[cmp]}</span><span>bar under a box: BF16 features ${NAME[cmp]} keeps; magenta = lost</span>`
+     :`<span>bar under a box: average stability over 7 noise copies; magenta = how far below 7 of 7</span>`);
+  panel();layerView();cloudView();
+}
+
+// hover a box: trace its arrows
+function trace(i){
+  dg.classList.toggle('dim',i!==null);
+  for(const el of dg.querySelectorAll('.on'))el.classList.remove('on');
+  if(i===null)return;
+  dg.querySelector(`.sn[data-b="${i}"]`).classList.add('on');
+  for(const el of dg.querySelectorAll(`.ar[data-a="${i}"],.ar[data-c="${i}"]`)){el.classList.add('on');for(const k of [el.dataset.a,el.dataset.c])dg.querySelector(`.sn[data-b="${k}"]`)?.classList.add('on')}
+  dg.querySelector(`.em[data-p="${D[cur].boxes[i].p}"]`)?.classList.add('on');
+}
+dg.addEventListener('pointerover',e=>{const g=e.target.closest('.sn');trace(g?+g.dataset.b:null)});
+dg.addEventListener('pointerleave',()=>trace(null));
+dg.addEventListener('click',e=>{const g=e.target.closest('.sn');sel=g?+g.dataset.b:null;view()});
+dg.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.classList.contains('sn')){e.preventDefault();sel=+e.target.dataset.b;view()}});
+
+// ---------- side panel: the features of the selected box ----------
+const snippet=ex=>`<div class="ex">${ex[0].map((t,i)=>`<span style="background:rgba(var(--hot),${(ex[1][i]/9*.8).toFixed(2)})">${esc(t)}</span>`).join('')}</div>`;
+function panel(){
+  const p=D[cur],ci=M.indexOf(cmp);
+  $('panel').classList.toggle('open',sel!==null&&!!p.boxes[sel]);
+  if(sel===null||!p.boxes[sel])return;
+  const b=p.boxes[sel];
+  $('panel').innerHTML=`<button class="x" id="px" aria-label="Close">✕</button><h3>${esc(boxName(b))}</h3><p class="meta" style="margin:4px 0 0">token ${esc(JSON.stringify(p.tokens[b.p]))} · ${BAND[b.b]} · ${b.m.length} feature${b.m.length>1?'s':''}</p>`+
+   b.m.slice(0,6).map(m=>{const [l,f,st,k,inf,act]=m,info=F[l+'/'+f],mx=Math.max(act[0],act[ci],1e-6);
+    return `<div class="feat"><h4>${esc(info?.label||'No description on Neuronpedia yet')}</h4>
+     <div class="meta">L${l} · #${f} · ${st>=0?`kept by ${st} of 7 noise copies`:'not in the BF16 graph'}</div>
+     <div class="abar"><span>BF16</span><div><i style="width:${(act[0]/mx*100).toFixed(0)}%"></i></div><b>${act[0].toFixed(1)}</b></div>
+     <div class="abar q"><span>${NAME[cmp]}</span><div><i style="width:${(act[ci]/mx*100).toFixed(0)}%"></i></div><b>${act[ci].toFixed(1)}</b></div>
+     ${info?.ex?.length?snippet(info.ex[0]):''}
+     ${info?.top?.length?`<div class="meta" style="margin-top:6px">Pushes up: <span class="mono">${info.top.map(esc).join(' · ')}</span></div>`:''}
+     <div class="chips">${M.map((v,j)=>`<span class="${(k>>j)&1?'y':''}">${NAME[v]}</span>`).join('')}</div>
+     <div class="meta" style="margin-top:6px"><a href="https://www.neuronpedia.org/gemma-2-2b/${l}-gemmascope-transcoder-16k/${f}" target="_blank" rel="noopener">Open on Neuronpedia</a></div></div>`}).join('')+
+   (b.m.length>6?`<p class="meta" style="margin:12px 0 0">and ${b.m.length-6} more</p>`:'');
+  $('px').onclick=()=>{sel=null;view()};
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sel!==null){sel=null;view()}});
+
+// ---------- layers ----------
+function layers(){
+  const p=D[cur],L=p.layers.base,mx=Math.max(...M.flatMap(v=>p.layers[v].map(r=>r[0])));
+  $('lg').innerHTML=L.map((r,i)=>`<div class="lc" data-l="${i}" tabindex="0" role="button" aria-label="Layer ${i}"><div class="b" style="height:${(Math.sqrt(r[0]/mx)*100).toFixed(1)}%"><i></i></div></div>`).join('');
+  $('lx').innerHTML=L.map((_,i)=>`<span>${i%5?'':i}</span>`).join('');
+}
+$('lg').addEventListener('click',e=>{const c=e.target.closest('.lc');if(c){lay=+c.dataset.l;layerView()}});
+$('lg').addEventListener('keydown',e=>{const c=e.target.closest('.lc');if(c&&(e.key==='Enter'||e.key===' ')){e.preventDefault();lay=+c.dataset.l;layerView()}});
+function layerView(){
+  const p=D[cur],R=p.layers[cmp],Lb=p.layers.base;
+  [...$('lg').children].forEach((c,i)=>{c.querySelector('i').style.height=Math.min(100,Math.sqrt(R[i][0]/Lb[i][0])*100).toFixed(1)+'%';c.classList.toggle('sel',i===lay)});
+  $('ov').innerHTML=R.map((r,i)=>`<span title="Layer ${i}: ${r[3]} of 10" style="background:${r[3]>=10?'var(--ink3)':`color-mix(in oklab,var(--mag) ${Math.min(100,(10-r[3])*25)}%,var(--ink3))`}"></span>`).join('');
+  if(lay===null){let lo=0;R.forEach((r,i)=>{if(r[3]<R[lo][3])lo=i});lay=lo}
+  const bs=new Set(Lb[lay][2].map(([pp,f])=>pp+'/'+f));
+  const row=(r,mark)=>r[2].map(([pp,f,a])=>{const d=lab(lay,f);return `<li class="${mark&&!bs.has(pp+'/'+f)?'new':''}">${d?esc(short(d)):`feature #${f}`} <span class="meta">at ${esc(JSON.stringify(p.tokens[pp]))} · ${a.toFixed(1)}</span></li>`}).join('');
+  $('lt').innerHTML=`<div><h3>Layer ${lay} in BF16</h3><div class="meta">${Lb[lay][0]} features active · the strongest three</div><ol>${row(Lb[lay])}</ol></div>
+   <div><h3>Layer ${lay} in ${NAME[cmp]}</h3><div class="meta">${R[lay][0]} active · ${R[lay][3]} of BF16’s top 10 still in its top 10 · magenta: not in BF16’s top three</div><ol>${row(R[lay],true)}</ol></div>`;
+}
+
+// ---------- every feature, as a map ----------
+const jit=(l,p,f,s)=>((Math.imul(f+1,2654435761)^Math.imul(l*31+p+s,40503))>>>0)%1000/1000-.5;
+function cloud(){
+  const p=D[cur],sv=$('cloud'),W=Math.max(sv.clientWidth||900,600),H=480,L=36,Bm=40,n=p.tokens.length,cw=(W-L-8)/n,rh=(H-Bm-12)/p.n_layers;
+  sv.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  let s='';for(let l=0;l<p.n_layers;l+=5)s+=`<text x="4" y="${H-Bm-(l+.5)*rh+4}" style="fill:var(--ink3);font-size:12px">L${l}</text>`;
+  p.tokens.forEach((t,i)=>s+=`<text x="${L+(i+.5)*cw}" y="${H-16}" text-anchor="middle" style="font-size:12px">${esc((t.trim()||'␣').slice(0,8))}</text>`);
+  p.cloud.forEach(([l,pp,f],j)=>{s+=`<circle class="c" data-j="${j}" cx="${(L+(pp+.5+.78*jit(l,pp,f,0))*cw).toFixed(1)}" cy="${(H-Bm-(l+.5+.8*jit(l,pp,f,7))*rh).toFixed(1)}" r="2.6"/>`});
+  sv.innerHTML=s;
+}
+function cloudView(){
+  const p=D[cur],ci=M.indexOf(cmp);
+  for(const c of $('cloud').querySelectorAll('.c')){const k=p.cloud[+c.dataset.j][4],inB=k&1,inC=(k>>ci)&1;
+    c.style.fill=inB&&inC?'var(--ink3)':inC?'var(--mag)':'none';c.style.stroke=inB&&!inC?'var(--mag)':'none';c.style.opacity=inB||inC?1:0}
+}
+
+function tour(){
+  const t=TOUR[step];
+  $('tour').innerHTML=`<div><h3>${esc(t.t)}</h3><p>${esc(t.x)}</p></div><div class="nav"><button id="tp" ${step?'':'disabled'}>Back</button><span class="pg">${step+1} of ${TOUR.length}</span><button id="tn" class="pri">${step<TOUR.length-1?'Next':'Start over'}</button></div>`;
+  $('tp').onclick=()=>go(step-1);$('tn').onclick=()=>go((step+1)%TOUR.length);
+}
+function go(i){step=i;const s=TOUR[i].s;set({...s,play:!!s.play})}
+
+$('fb').innerHTML=FB.map(([n,v,a,b])=>{const X=x=>((x+.1)/.2*100).toFixed(1);return `<div class="r"><span>${n}</span><div class="track"><span class="z" style="left:${X(0)}%"></span><i class="${n==='Features'?'':'a'}" style="left:${X(a)}%;width:${(X(b)-X(a)).toFixed(1)}%"></i></div><b>${v>0?'+':''}${v.toFixed(3)}</b></div>`}).join('');
+
+let rw=0;const fg=dg.parentNode,ro=new ResizeObserver(()=>{if(D.length&&Math.abs(fg.clientWidth-rw)>40){rw=fg.clientWidth;draw();cloud();view()}});ro.observe(fg);
+
+async function grab(url,label){
+  const r=await fetch(url),rd=r.body.getReader(),parts=[];let got=0;
+  for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;if($('load'))$('load').textContent=`Loading ${label}… ${(got/1048576).toFixed(1)} MB`}
+  return JSON.parse(new TextDecoder().decode(await new Blob(parts).arrayBuffer()));
+}
+(async()=>{
+  try{D=await grab('data.json','graphs')}catch(err){$('load').textContent='Could not load the graph data.';return}
+  const g={};D.forEach((p,i)=>(g[p.task]=g[p.task]||[]).push([p,i]));
+  $('pick').innerHTML=Object.entries(g).map(([t,a])=>`<optgroup label="${esc(TASK[t]||t)}">${a.map(([p,i])=>`<option value="${i}">…${esc(p.prompt.slice(-40))} → ${esc(p.answer.trim())}</option>`).join('')}</optgroup>`).join('');
+  rw=fg.clientWidth;
+  const h=D.findIndex(p=>p.id===location.hash.slice(1));
+  if(h>=0){step=TOUR.length-1;cur=h;geo=null;set({i:h})}else go(0);
+  // feature descriptions arrive after the first drawing; boxes are renamed when they do
+  try{F=await (await fetch('features.json')).json();draw();view()}catch(e){}
+})();
+}
+</script>
+</body>
+</html>
